@@ -120,8 +120,10 @@ public class PostgreSqlQueryBuilder : SqlQueryBuilder
         }
         else if (operationType == OperationType.Update)
         {
-            var columnsListEquals = GetColumnList(tableInfo, OperationType.Insert);
-            var columnsToUpdate = columnsListEquals.Where(tableInfo.PropertyColumnNamesUpdateDict.ContainsValue).ToList();
+            // Default values are omitted only on Insert; Update keeps them, while key columns are never assigned
+            var columnsListEquals = GetColumnList(tableInfo, OperationType.Update);
+            var keyColumns = tableInfo.PrimaryKeysPropertyColumnNameDict.Values.ToHashSet();
+            var columnsToUpdate = columnsListEquals.Where(c => tableInfo.PropertyColumnNamesUpdateDict.ContainsValue(c) && !keyColumns.Contains(c)).ToList();
 
             var updateByColumns = SqlQueryBuilder.GetANDSeparatedColumns(tableInfo.PrimaryKeysPropertyColumnNameDict.Values.ToList(),
                 prefixTable: tableInfo.FullTableName, equalsTable: tableInfo.FullTempTableName).Replace("[", @"""").Replace("]", @"""");
@@ -147,8 +149,10 @@ public class PostgreSqlQueryBuilder : SqlQueryBuilder
 
             var updateByColumns = SqlQueryBuilder.GetCommaSeparatedColumns(tableInfo.PrimaryKeysPropertyColumnNameDict.Values.ToList()).Replace("[", @"""").Replace("]", @"""");
 
-            var columnsListEquals = GetColumnList(tableInfo, OperationType.Insert);
-            var columnsToUpdate = columnsListEquals.Where(c => tableInfo.PropertyColumnNamesUpdateDict.ContainsValue(c)).ToList();
+            // Default values are omitted only on Insert; DO UPDATE SET keeps them, while key columns are never assigned
+            var columnsListEquals = GetColumnList(tableInfo, OperationType.Update);
+            var keyColumns = tableInfo.PrimaryKeysPropertyColumnNameDict.Values.ToHashSet();
+            var columnsToUpdate = columnsListEquals.Where(c => tableInfo.PropertyColumnNamesUpdateDict.ContainsValue(c) && !keyColumns.Contains(c)).ToList();
             var equalsColumns = SqlQueryBuilder.GetCommaSeparatedColumns(columnsToUpdate, equalsTable: "EXCLUDED").Replace("[", @"""").Replace("]", @"""");
 
             int subqueryLimit = tableInfo.BulkConfig.ApplySubqueryLimit;
