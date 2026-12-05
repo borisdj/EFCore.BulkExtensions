@@ -66,6 +66,38 @@ public class SqlQueryBuilderPostgreSqlTests
         Assert.Equal(expected, actual);
     }
     
+    [Fact]
+    public void MergeTableInsertOrUpdateWithDefaultValuePropertyTest()
+    {
+        TableInfo tableInfo = GetTestTableInfo();
+        tableInfo.IdentityColumnName = "ItemId";
+        tableInfo.PropertyColumnNamesDict.Add(nameof(Item.Quantity), nameof(Item.Quantity));
+        // all entities hold the CLR default, so the column is omitted on insert, but must still be updated
+        tableInfo.DefaultValueProperties = new HashSet<string> { nameof(Item.Quantity) };
+        string actual = PostgreSqlQueryBuilder.MergeTable<Item>(tableInfo, OperationType.InsertOrUpdate);
+
+        string expected = @"INSERT INTO ""dbo"".""Item"" (""ItemId"", ""Name"", ""Quantity"") " +
+                          @"(SELECT ""ItemId"", ""Name"", ""Quantity"" FROM ""dbo"".""ItemTemp1234"") " +
+                          @"ON CONFLICT (""ItemId"") DO UPDATE SET ""Name"" = EXCLUDED.""Name"", ""Quantity"" = EXCLUDED.""Quantity"";";
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void MergeTableUpdateWithDefaultValuePropertyTest()
+    {
+        TableInfo tableInfo = GetTestTableInfo();
+        tableInfo.IdentityColumnName = "ItemId";
+        tableInfo.PropertyColumnNamesDict.Add(nameof(Item.Quantity), nameof(Item.Quantity));
+        tableInfo.DefaultValueProperties = new HashSet<string> { nameof(Item.Quantity) };
+        string actual = PostgreSqlQueryBuilder.MergeTable<Item>(tableInfo, OperationType.Update);
+
+        string expected = @"UPDATE ""dbo"".""Item"" SET ""Name"" = ""dbo"".""ItemTemp1234"".""Name"", ""Quantity"" = ""dbo"".""ItemTemp1234"".""Quantity"" " +
+                          @"FROM ""dbo"".""ItemTemp1234"" " +
+                          @"WHERE ""dbo"".""Item"".""ItemId"" = ""dbo"".""ItemTemp1234"".""ItemId"";";
+
+        Assert.Equal(expected, actual);
+    }
+
     private TableInfo GetTestTableInfo(Func<string, string, string>? onConflictUpdateWhereSql = null)
     {
         var tableInfo = new TableInfo()
