@@ -31,7 +31,7 @@ Opennes (community-driven and verifiable approach) enables security through tran
 
 ## License
 BulkExtensions [licensed](https://github.com/borisdj/EFCore.BulkExtensions/blob/master/LICENSE.txt) under [**Dual License**](https://codis.tech/efcorebulk) (**cFOSS**: *conditionallyFree* OSS - [**OpenSource Sustainability**](https://infopedia.io/solution-to-opensource-sustainability/) & funding).  
-In line with motto MOSA - *Make Open Source Awesome again*.  
+With motto MOSA - *Make Open Source Awesome again* (vision for collaboration & innovation, accessible + enjoyable).  
 If you do not meet criteria for free usage of software with community license then you have to buy commercial one.  
 When eligible for free usage but still need  active support, consider purchasing Starter Lic.  
 
