@@ -467,7 +467,7 @@ public class PostgreSqlAdapter : ISqlOperationsAdapter
     internal static async Task<(bool, bool)> CheckHasExplicitUniqueConstrainAsync(DbContext context, TableInfo tableInfo,
         bool isAsync, CancellationToken cancellationToken)
     {
-        string countUniqueConstrain = PostgreSqlQueryBuilder.CountUniqueConstrain(tableInfo);
+        string countUniqueConstrain = PostgreSqlQueryBuilder.CountUniqueIndex(tableInfo); // unique constraints are backed by unique indexes, so this finds both
 
         (DbConnection connection, bool connectionOpenedInternally) = await OpenAndGetNpgsqlConnectionAsync(context, isAsync, cancellationToken).ConfigureAwait(false);
         bool hasUniqueConstrain = false;
@@ -486,7 +486,7 @@ public class PostgreSqlAdapter : ISqlOperationsAdapter
                 {
                     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                     {
-                        hasUniqueConstrain = (long)reader[0] == 1;
+                        hasUniqueConstrain |= (long)reader[0] > 0;
                     }
                 }
             }
@@ -497,7 +497,7 @@ public class PostgreSqlAdapter : ISqlOperationsAdapter
                 {
                     while (reader.Read())
                     {
-                        hasUniqueConstrain = (long)reader[0] == 1;
+                        hasUniqueConstrain |= (long)reader[0] > 0;
                     }
                 }
             }
@@ -565,10 +565,10 @@ public class PostgreSqlAdapter : ISqlOperationsAdapter
     /// <param name="context"></param>
     /// <param name="tableInfo"></param>
     /// <returns></returns>
-    public string? ReconfigureTableInfo(DbContext context, TableInfo tableInfo)
+    public string? ReconfigureTableInfo(BulkContext context, TableInfo tableInfo)
     {
         var defaultSchema = "public";
-        var csb = new NpgsqlConnectionStringBuilder(context.Database.GetConnectionString());
+        var csb = new NpgsqlConnectionStringBuilder(context.DbContext.Database.GetConnectionString());
         if (!string.IsNullOrWhiteSpace(csb.SearchPath))
         {
             defaultSchema = csb.SearchPath.Split(',')[0];
