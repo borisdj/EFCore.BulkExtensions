@@ -345,10 +345,12 @@ public class PostgreSqlQueryBuilder : SqlQueryBuilder
                 JOIN pg_catalog.pg_namespace tnsp ON tnsp.oid = tbl.relnamespace
                 JOIN pg_catalog.pg_attribute at ON at.attrelid = idx.oid
               WHERE pgi.indisunique
-                AND not pgi.indisprimary" +
+                AND pgi.indpred IS NULL" +
+             $" AND pgi.indnkeyatts = {primaryKeysColumns.Count}" +
              $" AND tnsp.nspname = '{tableInfo.Schema}'" +
              $" AND tbl.relname = '{tableInfo.TableName}'" +
              $" AND at.attname IN('{string.Join("','", primaryKeysColumns)}')" +
+            " AND at.attnum <= pgi.indnkeyatts" +
             " GROUP BY idx.relname" +
             " HAVING COUNT(idx.relname) = " + primaryKeysColumns.Count + ";";
         return q;
