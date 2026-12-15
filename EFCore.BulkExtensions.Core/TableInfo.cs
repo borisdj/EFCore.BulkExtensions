@@ -356,7 +356,8 @@ public class TableInfo
                                               )?.GetColumnName(ObjectIdentifier);
         }
 
-        if (BulkConfig.AutoExcludeTimestamp)
+        // When PropertiesToInclude is set, timestamp properties are left out by not being listed, so they are not added to PropertiesToExclude (setting both lists throws)
+        if (BulkConfig.AutoExcludeTimestamp && !(BulkConfig.PropertiesToInclude?.Count > 0))
         {
             var timestampProps = allProperties
                 .Where(p => p.IsConcurrencyToken && p.ValueGenerated == ValueGenerated.OnAddOrUpdate)
