@@ -102,7 +102,9 @@ public class MySqlQueryBuilder : SqlQueryBuilder
         {
             var commaSeparatedColumns = SqlQueryBuilder.GetCommaSeparatedColumns(columnsList).Replace("[", "`").Replace("]", "`");
             var columnsListEquals = GetColumnList(tableInfo, OperationType.InsertOrUpdate);
-            var columnsToUpdate = columnsListEquals.Where(c => tableInfo.PropertyColumnNamesDict.ContainsValue(c)).ToList();
+            // Key columns are never assigned: neither the match columns nor the real primary key, since a row can also be matched by another unique index
+            var keyColumns = tableInfo.PrimaryKeysPropertyColumnNameDict.Values.Concat(tableInfo.EntityPKPropertyColumnNameDict.Values).ToHashSet();
+            var columnsToUpdate = columnsListEquals.Where(c => tableInfo.PropertyColumnNamesUpdateDict.ContainsValue(c) && !keyColumns.Contains(c)).ToList();
             var equalsColumns = SqlQueryBuilder.GetCommaSeparatedColumns(columnsToUpdate, equalsTable: "EXCLUDED").Replace("[", "`").Replace("]", "`");
 
             q = $"INSERT INTO {tableInfo.FullTableName} ({commaSeparatedColumns}) " +
@@ -110,7 +112,9 @@ public class MySqlQueryBuilder : SqlQueryBuilder
 
             if (columnsToUpdate.Count == 0)
             {
-                q = q.Replace("INSERT INTO", "INSERT IGNORE INTO");
+                // Nothing to update: existing rows are kept with a no-op update, as INSERT IGNORE would also hide errors like foreign key violations
+                var keyColumn = tableInfo.PrimaryKeysPropertyColumnNameDict.Values.First();
+                q += $"ON DUPLICATE KEY UPDATE [{keyColumn}] = {tableInfo.FullTableName}.[{keyColumn}]";
             }
             else
             {
