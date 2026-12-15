@@ -67,13 +67,28 @@ public class SqlQueryBuilderMySqlTests
         tableInfo.PropertyColumnNamesUpdateDict = new();
         string actual = MySqlQueryBuilder.MergeTable<Item>(tableInfo, OperationType.InsertOrUpdate);
 
-        string expected = "INSERT IGNORE INTO `Item` (`ItemId`, `Name`, `Description`) " +
-                          "SELECT `ItemId`, `Name`, `Description` FROM `ItemTemp1234` AS EXCLUDED ; ";
+        string expected = "INSERT INTO `Item` (`ItemId`, `Name`, `Description`) " +
+                          "SELECT `ItemId`, `Name`, `Description` FROM `ItemTemp1234` AS EXCLUDED " +
+                          "ON DUPLICATE KEY UPDATE `ItemId` = `Item`.`ItemId`; ";
         Assert.Equal(expected, actual);
     }
 
     [Fact]
-    public void MergeTableInsertOrUpdateWithOnlyKeyColumnsDoesNotIgnoreErrorsTest()
+    public void MergeTableInsertOrUpdateWithAllNonKeyColumnsExcludedOnUpdateTest()
+    {
+        TableInfo tableInfo = GetTestTableInfo();
+        tableInfo.BulkConfig.PropertiesToExcludeOnUpdate = [nameof(Item.Name), nameof(Item.Description)];
+        tableInfo.PropertyColumnNamesUpdateDict = new() { { nameof(Item.ItemId), nameof(Item.ItemId) } };
+        string actual = MySqlQueryBuilder.MergeTable<Item>(tableInfo, OperationType.InsertOrUpdate);
+
+        string expected = "INSERT INTO `Item` (`ItemId`, `Name`, `Description`) " +
+                          "SELECT `ItemId`, `Name`, `Description` FROM `ItemTemp1234` AS EXCLUDED " +
+                          "ON DUPLICATE KEY UPDATE `ItemId` = `Item`.`ItemId`; ";
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void MergeTableInsertOrUpdateWithOnlyKeyColumnsTest()
     {
         TableInfo tableInfo = GetTestTableInfo();
         tableInfo.PropertyColumnNamesDict = new() { { nameof(Item.ItemId), nameof(Item.ItemId) } };
@@ -92,7 +107,7 @@ public class SqlQueryBuilderMySqlTests
     public void MergeTableWithDefaultValuePropertyTest(OperationType operationType)
     {
         TableInfo tableInfo = GetTestTableInfo();
-        // all entities hold the CLR default, so the column is omitted on insert, but must still be updated
+        // default-value columns are omitted only by OperationType.Insert, so they must still be updated here
         tableInfo.DefaultValueProperties = new HashSet<string> { nameof(Item.Description) };
         string actual = MySqlQueryBuilder.MergeTable<Item>(tableInfo, operationType);
 

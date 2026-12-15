@@ -110,16 +110,11 @@ public class MySqlQueryBuilder : SqlQueryBuilder
             q = $"INSERT INTO {tableInfo.FullTableName} ({commaSeparatedColumns}) " +
                 $"SELECT {commaSeparatedColumns} FROM {tableInfo.FullTempTableName} AS EXCLUDED ";
 
-            bool areSpecifiedPropertiesOnUpdate = tableInfo.BulkConfig.PropertiesToIncludeOnUpdate?.Count > 0 || tableInfo.BulkConfig.PropertiesToExcludeOnUpdate?.Count > 0;
-            if (columnsToUpdate.Count == 0 && !areSpecifiedPropertiesOnUpdate)
+            if (columnsToUpdate.Count == 0)
             {
-                // Only key columns are mapped: existing rows are kept with a no-op update, as INSERT IGNORE would also hide errors like foreign key violations
+                // Nothing to update: existing rows are kept with a no-op update, as INSERT IGNORE would also hide errors like foreign key violations
                 var keyColumn = tableInfo.PrimaryKeysPropertyColumnNameDict.Values.First();
                 q += $"ON DUPLICATE KEY UPDATE [{keyColumn}] = {tableInfo.FullTableName}.[{keyColumn}]";
-            }
-            else if (columnsToUpdate.Count == 0)
-            {
-                q = q.Replace("INSERT INTO", "INSERT IGNORE INTO");
             }
             else
             {
