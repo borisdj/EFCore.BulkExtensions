@@ -442,6 +442,18 @@ public abstract class SqlQueryBuilder
         
         q += ";";
 
+        bool isUpdateByOtherColumns = tableInfo.HasIdentity && !primaryKeys.Contains(tableInfo.IdentityColumnName!) &&
+                                      (operationType == OperationType.Update || operationType == OperationType.InsertOrUpdate || operationType == OperationType.InsertOrUpdateOrDelete);
+        if (tableInfo.BulkConfig.SetOutputIdentity && isUpdateByOtherColumns && tableInfo.BulkConfig.CustomSourceTableName == null)
+        {
+            // Merge omits unchanged rows from output so they are added after, with Keys as in entities since could differ by case
+            var unchangedColumns = string.Join(", ", outputColumnsNames.Select(a => primaryKeys.Contains(a) ? $"S.[{a}]" : $"T.[{a}]"));
+            q += $" INSERT INTO {tableInfo.FullTempOutputTableName} ({GetCommaSeparatedColumns(outputColumnsNames)}) SELECT {unchangedColumns} FROM {targetTable} AS T " +
+                 $"INNER JOIN {tableInfo.FullTempTableName} AS S ON {GetANDSeparatedColumns(primaryKeys, "T", "S", tableInfo.UpdateByPropertiesAreNullable)}" +
+                 (tableInfo.BulkConfig.DoNotUpdateIfTimeStampChanged && tableInfo.TimeStampColumnName != null ? $" AND S.[{tableInfo.TimeStampColumnName}] = T.[{tableInfo.TimeStampColumnName}]" : "") +
+                 $" WHERE NOT EXISTS (SELECT 1 FROM {tableInfo.FullTempOutputTableName} AS O WHERE {GetANDSeparatedColumns(primaryKeys, "O", "T", tableInfo.UpdateByPropertiesAreNullable)});";
+        }
+
         Dictionary<string, string> sourceDestinationMappings = tableInfo.BulkConfig.CustomSourceDestinationMappingColumns ?? new();
         if (tableInfo.BulkConfig.CustomSourceTableName != null
             && sourceDestinationMappings != null

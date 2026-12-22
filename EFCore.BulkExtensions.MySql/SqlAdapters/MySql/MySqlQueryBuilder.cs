@@ -102,11 +102,14 @@ public class MySqlQueryBuilder : SqlQueryBuilder
         {
             var commaSeparatedColumns = SqlQueryBuilder.GetCommaSeparatedColumns(columnsList).Replace("[", "`").Replace("]", "`");
             var columnsListEquals = GetColumnList(tableInfo, OperationType.InsertOrUpdate);
-            var columnsToUpdate = columnsListEquals.Where(c => tableInfo.PropertyColumnNamesDict.ContainsValue(c)).ToList();
+            bool keepIdentity = tableInfo.BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity);
+            var columnsToUpdate = columnsListEquals.Where(c => tableInfo.PropertyColumnNamesDict.ContainsValue(c) && (keepIdentity || c != tableInfo.IdentityColumnName)).ToList();
+            var identity = $"`{tableInfo.IdentityColumnName}`";
+            var selectColumns = keepIdentity ? commaSeparatedColumns : commaSeparatedColumns.Replace(identity, $"IF({identity} > 0, {identity}, NULL)"); // new ones have temporary negative values
             var equalsColumns = SqlQueryBuilder.GetCommaSeparatedColumns(columnsToUpdate, equalsTable: "EXCLUDED").Replace("[", "`").Replace("]", "`");
 
             q = $"INSERT INTO {tableInfo.FullTableName} ({commaSeparatedColumns}) " +
-                $"SELECT {commaSeparatedColumns} FROM {tableInfo.FullTempTableName} AS EXCLUDED ";
+                $"SELECT {selectColumns} FROM {tableInfo.FullTempTableName} AS EXCLUDED ";
 
             if (columnsToUpdate.Count == 0)
             {
@@ -121,7 +124,14 @@ public class MySqlQueryBuilder : SqlQueryBuilder
 
             if (tableInfo.CreateOutputTable)
             {
-                if (operationType == OperationType.Insert || operationType == OperationType.InsertOrUpdate)
+                bool isUpdateByOtherColumns = tableInfo.HasIdentity && !tableInfo.PrimaryKeysPropertyColumnNameDict.ContainsValue(tableInfo.IdentityColumnName!);
+                if (operationType != OperationType.Insert && isUpdateByOtherColumns && tableInfo.BulkConfig.CustomSourceTableName == null)
+                {
+                    var keysAreEqual = string.Join(" AND ", tableInfo.PrimaryKeysPropertyColumnNameDict.Values.Select(c => $"T.[{c}] <=> S.[{c}]"));
+                    q += $"INSERT IGNORE INTO {tableInfo.FullTempOutputTableName} " +
+                         $"SELECT T.* FROM {tableInfo.FullTableName} AS T INNER JOIN {tableInfo.FullTempTableName} AS S ON {keysAreEqual}; ";
+                }
+                else if (operationType == OperationType.Insert || operationType == OperationType.InsertOrUpdate)
                 {
                     q += $"INSERT INTO {tableInfo.FullTempOutputTableName} " +
                     $"SELECT * FROM {tableInfo.FullTableName} ";

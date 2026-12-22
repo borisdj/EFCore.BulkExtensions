@@ -1,6 +1,5 @@
 using EFCore.BulkExtensions.SqlAdapters;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.ChangeTracking.Internal;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -82,9 +81,14 @@ public class TableInfo
 
     public string? TextValueFirstPK { get; set; }
 
+    public bool HasNewAndExistingEntities { get; set; } // Used by PostgreSql, which has no temporary Ids, to generate only the missing ones
+
     public string SqlActionIUD => "SqlActionIUD";
 
-    protected IEnumerable<object>? EntitiesSortedReference { get; set; } // Operation Merge writes In Output table first Existing that were Updated then for new that were Inserted so this makes sure order is same in list when need to set Output
+    protected List<object>? NewEntitiesReference { get; set; } // When need to set Output, new entities are found by order since Merge inserts them in the same order as in list
+
+    protected bool OutputIsIdentityOnly => BulkConfig.SetOutputIdentity && BulkConfig.SetOutputNonIdentityColumns == false &&
+                                           IdentityColumnName != null && PrimaryKeysPropertyColumnNameDict.ContainsValue(IdentityColumnName);
 
     public StoreObjectIdentifier ObjectIdentifier { get; set; }
 
@@ -720,6 +724,9 @@ public class TableInfo
                     TextValueFirstPK = ""; // Shadow PK is always empty
                 else
                     TextValueFirstPK = pkProperty.Get(instance ?? "")?.ToString();
+
+                HasNewAndExistingEntities = BulkConfig.OperationType == OperationType.InsertOrUpdate && PrimaryKeysPropertyColumnNameDict[pkName] == IdentityColumnName && !BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity) &&
+                                            entities.Select(a => pkProperty?.Get(a!)?.ToString() == "0").Distinct().Count() > 1;
             }
         }
     }
@@ -1028,13 +1035,14 @@ public class TableInfo
     {
         string identityPropertyName = PropertyColumnNamesDict.SingleOrDefault(a => a.Value == IdentityColumnName).Key;
 
+        bool needsTemporaryIdentity = entities.Count() > 1 || tableInfo.BulkConfig.OperationType != OperationType.Insert;
         bool doSetIdentityColumnsForInsertOrder = BulkConfig.PreserveInsertOrder &&
-                                                  entities.Count() > 1 &&
-                                                  PrimaryKeysPropertyColumnNameDict?.Count == 1 &&
-                                                  PrimaryKeysPropertyColumnNameDict?.Select(a => a.Value).First() == IdentityColumnName;
+                                                  needsTemporaryIdentity &&
+                                                  PrimaryKeysPropertyColumnNameDict.Count == 1 &&
+                                                  PrimaryKeysPropertyColumnNameDict.Select(a => a.Value).First() == IdentityColumnName;
 
         var operationType = tableInfo.BulkConfig.OperationType;
-        if (doSetIdentityColumnsForInsertOrder == true)
+        if (doSetIdentityColumnsForInsertOrder)
         {
             if (operationType == OperationType.Insert) // Insert should either have all zeros for automatic order, or they can be manually set
             {
@@ -1050,13 +1058,11 @@ public class TableInfo
 
         if (doSetIdentityColumnsForInsertOrder)
         {
-            bool sortEntities = !reset && BulkConfig.SetOutputIdentity &&
+            bool setReference = !reset && BulkConfig.SetOutputIdentity &&
                                 (operationType == OperationType.Update || operationType == OperationType.InsertOrUpdate || operationType == OperationType.InsertOrUpdateOrDelete);
-            var entitiesExistingDict = new Dictionary<long, T>();
-            var entitiesNew = new List<T>();
-            var entitiesSorted = new List<T>();
-
+            var entitiesNew = new List<object>();
             long i = -entities.Count();
+
             foreach (var entity in entities)
             {
                 var identityFastProperty = FastPropertyDict[identityPropertyName];
@@ -1087,19 +1093,14 @@ public class TableInfo
                     identityFastProperty.Set(entity!, IdentityColumnConverter != null ? IdentityColumnConverter.ConvertFromProvider(idValue) : idValue);
                     i++;
                 }
-                if (sortEntities)
+                if (setReference && identityValue == 0)
                 {
-                    if (identityValue != 0)
-                        entitiesExistingDict.Add(identityValue, entity); // first load existing ones
-                    else
-                        entitiesNew.Add(entity);
+                    entitiesNew.Add(entity!);
                 }
             }
-            if (sortEntities)
+            if (setReference)
             {
-                entitiesSorted = entitiesExistingDict.OrderBy(a => a.Key).Select(a => a.Value).ToList();
-                entitiesSorted.AddRange(entitiesNew); // then append new ones
-                tableInfo.EntitiesSortedReference = entitiesSorted.Cast<object>().ToList();
+                tableInfo.NewEntitiesReference = entitiesNew;
             }
         }
     }
@@ -1185,47 +1186,46 @@ public class TableInfo
                     NumberOfSkippedForUpdate = countDiff,
                     EntitiesOutput = entitiesWithOutputIdentity.Cast<object>().ToList()
                 };
+            }
+
+            var operationType = tableInfo.BulkConfig.OperationType;
+            var primaryKeys = tableInfo.PrimaryKeysPropertyColumnNameDict.Keys;
+            bool isIdentifiedByOtherColumns = identifierPropertyName != null && !(primaryKeys.Count == 1 && primaryKeys.First() == identifierPropertyName) &&
+                                              (operationType == OperationType.Update || operationType == OperationType.InsertOrUpdate || operationType == OperationType.InsertOrUpdateOrDelete);
+            
+            if (isIdentifiedByOtherColumns || tableInfo.NewEntitiesReference != null) // (UpsertOrderTest) fix for BulkInsertOrUpdate assigns wrong output IDs when PreserveInsertOrder = true and SetOutputIdentity = true
+            {
+                Func<object, PrimaryKeysPropertyColumnNameValues> getKey = a => new(primaryKeys.Select(c => FastPropertyDict[c].Get(a)));
+                Func<object, PrimaryKeysPropertyColumnNameValues> getOutputKey = a => OutputIsIdentityOnly ? new(new[] { a }) : getKey(a);
+                var entitiesByKey = entities.Cast<object>().ToLookup(getKey);
+                var matches = entitiesWithOutputIdentity.SelectMany(output => entitiesByKey[getOutputKey(output)].Select(entity => (entity, output)));
+
+                var newEntities = tableInfo.NewEntitiesReference ?? new();
+                var otherOutput = entitiesWithOutputIdentity.Where(a => !entitiesByKey.Contains(getOutputKey(a))).ToList();
+                
+                if (otherOutput.Count >= newEntities.Count) // otherwise unknown which ones are omitted
+                {
+                    int numberOfDeleted = operationType == OperationType.InsertOrUpdateOrDelete ? otherOutput.Count - newEntities.Count : 0;
+                    matches = matches.Concat(newEntities.Zip(otherOutput.Skip(numberOfDeleted)));
+                }
+                matches = matches.ToList();
+                entities = matches.Select(a => (T)a.entity).ToList();
+                entitiesWithOutputIdentity = matches.Select(a => a.output).ToList();
+            }
+            else if (countDiff > 0)
+            {
                 return;
             }
 
-            if (tableInfo.EntitiesSortedReference != null)
-            {
-                entities = tableInfo.EntitiesSortedReference.Cast<T>().ToList();
-            }
-
-            var entitiesDict = new Dictionary<object, T>();
-            var numberOfOutputEntities = Math.Min(NumberOfEntities, entitiesWithOutputIdentity.Count());
+            var numberOfOutputEntities = Math.Min(entities.Count(), entitiesWithOutputIdentity.Count());
             for (int i = 0; i < numberOfOutputEntities; i++)
             {
                 if (identifierPropertyName != null)
                 {
-                    var customPK = tableInfo.PrimaryKeysPropertyColumnNameDict.Keys;
-                    if (!(customPK.Count == 1 && customPK.First() == identifierPropertyName) &&
-                        (tableInfo.BulkConfig.OperationType == OperationType.Update ||
-                         tableInfo.BulkConfig.OperationType == OperationType.InsertOrUpdate ||
-                         tableInfo.BulkConfig.OperationType == OperationType.InsertOrUpdateOrDelete)
-                       ) // (UpsertOrderTest) fix for BulkInsertOrUpdate assigns wrong output IDs when PreserveInsertOrder = true and SetOutputIdentity = true
-                    {
-                        if (entitiesDict.Count == 0)
-                        {
-                            foreach (var entity in entities)
-                            {
-                                PrimaryKeysPropertyColumnNameValues customPKValue = new(customPK.Select(c => FastPropertyDict[c].Get(entity!)));
-                                entitiesDict.Add(customPKValue, entity);
-                            }
-                        }
-                        var identityPropertyValue = FastPropertyDict[identifierPropertyName].Get(entitiesWithOutputIdentity.ElementAt(i));
-                        PrimaryKeysPropertyColumnNameValues customPKOutputValue = new(customPK.Select(c => FastPropertyDict[c].Get(entitiesWithOutputIdentity.ElementAt(i))));
-                        FastPropertyDict[identifierPropertyName].Set(entitiesDict[customPKOutputValue]!, identityPropertyValue);
-                    }
-                    else
-                    {
-                        bool outputIdentityOnly = BulkConfig.SetOutputNonIdentityColumns == false && IdentityColumnName != null;
-                        var element = entitiesWithOutputIdentity.ElementAt(i);
-                        var identityPropertyValue = outputIdentityOnly ? element
-                                                                       : FastPropertyDict[identifierPropertyName].Get(element);
-                        FastPropertyDict[identifierPropertyName].Set(entities.ElementAt(i)!, identityPropertyValue);
-                    }
+                    var element = entitiesWithOutputIdentity.ElementAt(i);
+                    var identityPropertyValue = OutputIsIdentityOnly ? element
+                                                                     : FastPropertyDict[identifierPropertyName].Get(element);
+                    FastPropertyDict[identifierPropertyName].Set(entities.ElementAt(i)!, identityPropertyValue);
                 }
 
                 if (TimeStampColumnName != null) // timestamp/rowversion is also generated by the SqlServer so if exist should be updated as well
@@ -1326,9 +1326,7 @@ public class TableInfo
     /// <returns></returns>
     protected IEnumerable QueryOutputTable(DbContext context, Type type, string sqlQuery)
     {
-        bool doSelect = BulkConfig.SetOutputIdentity && BulkConfig.SetOutputNonIdentityColumns == false && IdentityColumnName != null;
-
-        var compiled = EF.CompileQuery(GetQueryExpression(type, sqlQuery, true, doSelect));
+        var compiled = EF.CompileQuery(GetQueryExpression(type, sqlQuery, true, OutputIsIdentityOnly));
         var result = compiled(context);
         return result;
     }
