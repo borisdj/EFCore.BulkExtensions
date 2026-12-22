@@ -37,7 +37,12 @@ internal class GraphUtil
             });
         }
 
-        return result;
+        // Entities are saved one type at a time, so each type has to come after all the types it depends on.
+        // Sorting by dependents and reversing keeps the first type first when types depend on each other.
+        var nodesByType = result.ToLookup(y => y.Entity.GetType());
+        var sortedTypes = TopologicalSort(nodesByType.Select(y => y.Key), y => nodesByType[y].SelectMany(z => z.Dependencies.Dependents).Select(z => z.entity.GetType()).Distinct()).Reverse();
+
+        return sortedTypes.SelectMany(y => nodesByType[y]).ToList();
     }
 
     private static GraphDependency? GetFlatGraph(DbContext dbContext, object graphEntity, IDictionary<object, GraphDependency> result)

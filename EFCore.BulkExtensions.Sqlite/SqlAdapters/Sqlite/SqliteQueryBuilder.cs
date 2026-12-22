@@ -22,6 +22,7 @@ public class SqliteQueryBuilder : SqlQueryBuilder
 
     // In Sqlite if table has AutoIncrement then InsertOrUpdate is not supported in one call,
     // we can not simultaneously Insert without PK(being 0,0,...) and Update with PK(1,2,...), separate calls Insert, Update are required.
+    // Exception is IncludeGraph, where PK being 0 is sent as NULL so that Sqlite generates it, and RETURNING gives back its value.
     /// <summary>
     /// Generates SQL query to insert data into table
     /// </summary>
@@ -41,16 +42,22 @@ public class SqliteQueryBuilder : SqlQueryBuilder
         List<string> columnsList = tableInfo.PropertyColumnNamesDict.Values.ToList();
         List<string> propertiesList = tableInfo.PropertyColumnNamesDict.Keys.ToList();
 
-        bool keepIdentity = tableInfo.BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity);
+        bool returnsIdentity = ReturnsIdentity(tableInfo, operationType);
+        bool keepIdentity = returnsIdentity || tableInfo.BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity);
+        var identityPropertyName = tableInfo.PropertyColumnNamesDict.SingleOrDefault(a => a.Value == tableInfo.IdentityColumnName).Key;
         if (tableInfo.HasIdentity && !keepIdentity && !tableInfo.InsertToTempTable)
         {
-            var identityPropertyName = tableInfo.PropertyColumnNamesDict.SingleOrDefault(a => a.Value == tableInfo.IdentityColumnName).Key;
             columnsList = columnsList.Where(a => a != tableInfo.IdentityColumnName).ToList();
             propertiesList = propertiesList.Where(a => a != identityPropertyName).ToList();
         }
 
         var commaSeparatedColumns = SqlQueryBuilder.GetCommaSeparatedColumns(columnsList);
-        var commaSeparatedColumnsParams = SqlQueryBuilder.GetCommaSeparatedColumns(propertiesList, "@").Replace("[", "").Replace("]", "").Replace(".", "_");
+        var commaSeparatedColumnsParams = SqlQueryBuilder.GetCommaSeparatedColumns(propertiesList, "@");
+        if (returnsIdentity)
+        {
+            commaSeparatedColumnsParams = commaSeparatedColumnsParams.Replace($"@[{identityPropertyName}]", $"NULLIF(@[{identityPropertyName}], 0)");
+        }
+        commaSeparatedColumnsParams = commaSeparatedColumnsParams.Replace("[", "").Replace("]", "").Replace(".", "_");
 
         var q = $"INSERT INTO [{tableName}] " +
                 $"({commaSeparatedColumns}) " +
@@ -60,7 +67,8 @@ public class SqliteQueryBuilder : SqlQueryBuilder
         {
             List<string> primaryKeys = tableInfo.PrimaryKeysPropertyColumnNameDict.Select(k => tableInfo.PropertyColumnNamesDict[k.Key]).ToList();
             var commaSeparatedPrimaryKeys = SqlQueryBuilder.GetCommaSeparatedColumns(primaryKeys);
-            var commaSeparatedColumnsEquals = SqlQueryBuilder.GetCommaSeparatedColumns(columnsList, equalsTable: "", propertColumnsNamesDict: tableInfo.PropertyColumnNamesDict).Replace("]", "").Replace(" = .[", "] = @").Replace(".", "_");
+            var updateColumnsList = columnsList.Where(a => !returnsIdentity || a != tableInfo.IdentityColumnName || primaryKeys.Contains(a)).ToList();
+            var commaSeparatedColumnsEquals = SqlQueryBuilder.GetCommaSeparatedColumns(updateColumnsList, equalsTable: "", propertColumnsNamesDict: tableInfo.PropertyColumnNamesDict).Replace("]", "").Replace(" = .[", "] = @").Replace(".", "_");
             var commaANDSeparatedPrimaryKeys = SqlQueryBuilder.GetANDSeparatedColumns(primaryKeys, equalsTable: "@", propertColumnsNamesDict: tableInfo.PropertyColumnNamesDict).Replace("]", "").Replace(" = @[", "] = @").Replace(".", "_");
 
             q += $" ON CONFLICT({commaSeparatedPrimaryKeys}) DO UPDATE" +
@@ -73,11 +81,20 @@ public class SqliteQueryBuilder : SqlQueryBuilder
             }
         }
 
+        if (returnsIdentity)
+        {
+            q += $" RETURNING [{tableInfo.IdentityColumnName}]";
+        }
+
         tableInfo.PropertyColumnNamesDict = tempDict;
 
         return q + ";";
     }
 
+    internal static bool ReturnsIdentity(TableInfo tableInfo, OperationType operationType)
+    {
+        return operationType == OperationType.InsertOrUpdate && tableInfo.HasIdentity && tableInfo.BulkConfig.IncludeGraph;
+    }
 
     /// <summary>
     /// Generates SQL query to update table record data

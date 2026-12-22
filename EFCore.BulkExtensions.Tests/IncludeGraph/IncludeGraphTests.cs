@@ -12,7 +12,7 @@ namespace EFCore.BulkExtensions.Tests.IncludeGraph;
 
 public class IncludeGraphTests
 {
-    private readonly static WorkOrder WorkOrder1 = new ()
+    private readonly WorkOrder WorkOrder1 = new ()
     {
         Description = "Fix belt",
         Asset = new Asset
@@ -45,7 +45,7 @@ public class IncludeGraphTests
             }
     };
 
-    private static readonly WorkOrder WorkOrder2 = new ()
+    private readonly WorkOrder WorkOrder2 = new ()
     {
         Description = "Fix toilets",
         Asset = new Asset
@@ -80,7 +80,7 @@ public class IncludeGraphTests
 
     [Theory]
     [InlineData(SqlType.SqlServer)]
-    //[InlineData(DbServer.Sqlite)]
+    [InlineData(SqlType.Sqlite)]
     public async Task BulkInsertOrUpdate_EntityWithNestedObjectGraph_SavesGraphToDatabase(SqlType dbServer)
     {
         var options = new ContextUtil(dbServer)
@@ -128,11 +128,117 @@ public class IncludeGraphTests
             Assert.NotNull(wos.Spare);
         }
 
-        Assert.NotNull(bulkConfig.StatsInfo);
-        Assert.Equal(12, bulkConfig.StatsInfo.StatsNumberInserted);
+        Assert.Equal(4, await db.WorkOrderSpares.CountAsync());
+
+        if (dbServer == SqlType.Sqlite)
+        {
+            Assert.Null(bulkConfig.StatsInfo); // Sqlite does not calculate stats
+        }
+        else
+        {
+            Assert.NotNull(bulkConfig.StatsInfo);
+            Assert.Equal(12, bulkConfig.StatsInfo.StatsNumberInserted);
+        }
     }
 
-    private static IEnumerable<WorkOrder> GetTestData()
+    [Theory]
+    [InlineData(SqlType.Sqlite, true)]
+    [InlineData(SqlType.Sqlite, false)]
+    public async Task BulkInsertOrUpdate_GraphWithNewAndExistingEntities_InsertsAndUpdates(SqlType dbServer, bool isAsync)
+    {
+        using var db = await CreateDbContextAsync(dbServer);
+        var bulkConfig = new BulkConfig { IncludeGraph = true };
+
+        await BulkInsertOrUpdateAsync(db, new List<WorkOrder> { WorkOrder1 }, bulkConfig, isAsync);
+
+        WorkOrder1.Description = "Fix belt again";
+        WorkOrder1.WorkOrderSpares.First().Quantity = 50;
+        WorkOrder1.WorkOrderSpares.Add(new WorkOrderSpare
+        {
+            Description = "Nut 5mm x5",
+            Quantity = 5,
+            Spare = new Spare { PartNumber = "NUT 5mm", Barcode = "98765" }
+        });
+        await BulkInsertOrUpdateAsync(db, new List<WorkOrder> { WorkOrder2, WorkOrder1 }, bulkConfig, isAsync);
+
+        Assert.Equal(2, await db.Assets.CountAsync());
+        Assert.Equal(5, await db.Spares.CountAsync());
+
+        var workOrders = await db.WorkOrders.AsNoTracking()
+            .Include(y => y.Asset)
+            .Include(y => y.WorkOrderSpares).ThenInclude(y => y.Spare)
+            .ToListAsync();
+        Assert.Equal(2, workOrders.Count);
+
+        var workOrder1 = workOrders.Single(y => y.Id == WorkOrder1.Id);
+        Assert.Equal("Fix belt again", workOrder1.Description);
+        Assert.Equal("MANU-1", workOrder1.Asset.Description);
+        Assert.Equal(new[] { ("MZD 10mm", 5m), ("MZD 5mm", 50m), ("NUT 5mm", 5m) },
+                     workOrder1.WorkOrderSpares.Select(y => (y.Spare.PartNumber, y.Quantity)).OrderBy(y => y.PartNumber, StringComparer.Ordinal));
+
+        var workOrder2 = workOrders.Single(y => y.Id == WorkOrder2.Id);
+        Assert.Equal("FLUSHMASTER-1", workOrder2.Asset.Description);
+        Assert.Equal(new[] { "MZD f", "Poo'o'magic 531" },
+                     workOrder2.WorkOrderSpares.Select(y => y.Spare.PartNumber).OrderBy(y => y, StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(SqlType.SqlServer, true)]
+    [InlineData(SqlType.SqlServer, false)]
+    [InlineData(SqlType.PostgreSql, true)]
+    [InlineData(SqlType.PostgreSql, false)]
+    [InlineData(SqlType.MySql, true)]
+    [InlineData(SqlType.MySql, false)]
+    [InlineData(SqlType.Sqlite, true)]
+    [InlineData(SqlType.Sqlite, false)]
+    public async Task BulkInsert_GraphWithSelfReference_SavesParentWithoutDuplicates(SqlType dbServer, bool isAsync)
+    {
+        using var db = await CreateDbContextAsync(dbServer);
+        var bulkConfig = new BulkConfig { IncludeGraph = true };
+
+        WorkOrder1.Asset.ParentAsset = WorkOrder2.Asset;
+        WorkOrder2.Asset.ChildAssets.Add(WorkOrder1.Asset);
+
+        if (isAsync)
+        {
+            await db.BulkInsertAsync(GetTestData().ToList(), bulkConfig);
+        }
+        else
+        {
+            db.BulkInsert(GetTestData().ToList(), bulkConfig);
+        }
+
+        var assets = await db.Assets.AsNoTracking().ToListAsync();
+        Assert.Equal(2, assets.Count);
+        Assert.Equal(WorkOrder2.Asset.Id, assets.Single(y => y.Id == WorkOrder1.Asset.Id).ParentAssetId);
+        Assert.Null(assets.Single(y => y.Id == WorkOrder2.Asset.Id).ParentAssetId);
+        Assert.Equal(4, await db.WorkOrderSpares.CountAsync());
+    }
+
+    private static async Task<GraphDbContext> CreateDbContextAsync(SqlType dbServer)
+    {
+        var options = new ContextUtil(dbServer)
+            .GetOptions<GraphDbContext>(databaseName: $"{nameof(EFCoreBulkTest)}_Graph");
+
+        var db = new GraphDbContext(options);
+        await db.Database.EnsureDeletedAsync();
+        await db.Database.EnsureCreatedAsync();
+        return db;
+    }
+
+    private static async Task BulkInsertOrUpdateAsync(GraphDbContext db, List<WorkOrder> workOrders, BulkConfig bulkConfig, bool isAsync)
+    {
+        if (isAsync)
+        {
+            await db.BulkInsertOrUpdateAsync(workOrders, bulkConfig);
+        }
+        else
+        {
+            db.BulkInsertOrUpdate(workOrders, bulkConfig);
+        }
+    }
+
+    private IEnumerable<WorkOrder> GetTestData()
     {
         yield return WorkOrder1;
         yield return WorkOrder2;
