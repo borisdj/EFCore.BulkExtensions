@@ -30,10 +30,6 @@ internal static class DbContextBulkTransactionGraphUtil
             && operationType != OperationType.Update)
             throw new InvalidBulkConfigException($"{nameof(BulkConfig)}.{nameof(BulkConfig.IncludeGraph)} only supports Insert or Update operations.");
 
-        // Sqlite bulk merge adapter does not support multiple objects of the same type with a zero value primary key
-        if (context.Server.Type == SqlType.Sqlite)
-            throw new NotSupportedException("Sqlite is not currently supported due to its BulkInsert implementation.");
-
         bulkConfig.PreserveInsertOrder = true; // Required for SetOutputIdentity ('true' is default but here explicitly assigned again in case it was changed to 'false' in BulkConfing)
         bulkConfig.SetOutputIdentity = true; // If this is set to false, won't be able to propogate new primary keys to the relationships
 
@@ -51,7 +47,7 @@ internal static class DbContextBulkTransactionGraphUtil
 
         try
         {
-            StatsInfo? stats = bulkConfig.CalculateStats ? new() : null;
+            StatsInfo? stats = bulkConfig.CalculateStats && context.Server.Type != SqlType.Sqlite ? new() : null; // Sqlite does not calculate stats
             // Group the graph nodes by entity type so we can merge them into the database in batches, in the correct order of dependency (topological order)
             var graphNodesGroupedByType = graphNodes.GroupBy(y => y.Entity.GetType());
 
@@ -87,15 +83,17 @@ internal static class DbContextBulkTransactionGraphUtil
                 // If there are any dependents of the same type (parent child relationship), then save those dependent entities again to commit the fk values
                 if (dependentsOfSameType.Any())
                 {
-                    var dependentTableInfo = TableInfo.CreateInstance(context, entityClrType, dependentsOfSameType, operationType, bulkConfig);
+                    // They have already been inserted above, so with Insert they have to be updated instead of being inserted again
+                    var dependentOperationType = operationType == OperationType.Insert ? OperationType.Update : operationType;
+                    var dependentTableInfo = TableInfo.CreateInstance(context, entityClrType, dependentsOfSameType, dependentOperationType, bulkConfig);
 
                     if (isAsync)
                     {
-                        await SqlBulkOperation.MergeAsync(context, entityClrType, dependentsOfSameType, dependentTableInfo, operationType, progress, cancellationToken).ConfigureAwait(false);
+                        await SqlBulkOperation.MergeAsync(context, entityClrType, dependentsOfSameType, dependentTableInfo, dependentOperationType, progress, cancellationToken).ConfigureAwait(false);
                     }
                     else
                     {
-                        SqlBulkOperation.Merge(context, entityClrType, dependentsOfSameType, dependentTableInfo, operationType, progress);
+                        SqlBulkOperation.Merge(context, entityClrType, dependentsOfSameType, dependentTableInfo, dependentOperationType, progress);
                     }
 
                     UpdateStats(stats, bulkConfig);

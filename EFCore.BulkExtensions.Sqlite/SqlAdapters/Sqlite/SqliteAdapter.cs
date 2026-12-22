@@ -142,13 +142,12 @@ public class SqliteAdapter : ISqlOperationsAdapter
             foreach (var item in entities)
             {
                 LoadSqliteValues(tableInfo, item, command, dbContext);
-                if (isAsync)
+                object? identity = isAsync ? await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)
+                                           : command.ExecuteScalar();
+
+                if (identity != null) // Only returned by InsertOrUpdate with IncludeGraph
                 {
-                    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    command.ExecuteNonQuery();
+                    SetIdentityForOutput(new[] { item }, tableInfo, identity);
                 }
                 ProgressHelper.SetProgress(ref rowsCopied, entities.Count(), tableInfo.BulkConfig, progress);
             }
@@ -498,6 +497,11 @@ public class SqliteAdapter : ISqlOperationsAdapter
             if (tableInfo.ConvertibleColumnConverterDict.ContainsKey(propertyColumn.Value) && value != DBNull.Value)
             {
                 value = tableInfo.ConvertibleColumnConverterDict[propertyColumn.Value].ConvertToProvider.Invoke(value);
+            }
+
+            if (!command.Parameters.Contains($"@{parameterName}")) // Shadow foreign key of an entity without navigation to its principal
+            {
+                command.Parameters.Add(new SqliteParameter { ParameterName = $"@{parameterName}" });
             }
 
             var param = command.Parameters[$"@{parameterName}"];
