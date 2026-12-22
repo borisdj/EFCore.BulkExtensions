@@ -71,7 +71,7 @@ public class ContextUtil
 #endif
                 break;
             }
-#if NET10_0_OR_GREATER
+#if NET11_0_OR_GREATER
             case SqlType.GaussDB:
             {
                 string connectionString = GetGaussDBConnectionString(databaseName);
