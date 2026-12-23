@@ -1031,13 +1031,13 @@ public class TableInfo
     /// <param name="tableInfo"></param>
     /// <param name="entities"></param>
     /// <param name="reset"></param>
-    public void CheckToSetIdentityForPreserveOrder<T>(TableInfo tableInfo, IEnumerable<T> entities, bool reset = false)
+    /// <param name="includeSingle"></param>
+    public void CheckToSetIdentityForPreserveOrder<T>(TableInfo tableInfo, IEnumerable<T> entities, bool reset = false, bool includeSingle = false)
     {
         string identityPropertyName = PropertyColumnNamesDict.SingleOrDefault(a => a.Value == IdentityColumnName).Key;
 
-        bool needsTemporaryIdentity = entities.Count() > 1 || tableInfo.BulkConfig.OperationType != OperationType.Insert;
         bool doSetIdentityColumnsForInsertOrder = BulkConfig.PreserveInsertOrder &&
-                                                  needsTemporaryIdentity &&
+                                                  (entities.Count() > 1 || includeSingle) &&
                                                   PrimaryKeysPropertyColumnNameDict.Count == 1 &&
                                                   PrimaryKeysPropertyColumnNameDict.Select(a => a.Value).First() == IdentityColumnName;
 
@@ -1193,7 +1193,20 @@ public class TableInfo
             bool isIdentifiedByOtherColumns = identifierPropertyName != null && !(primaryKeys.Count == 1 && primaryKeys.First() == identifierPropertyName) &&
                                               (operationType == OperationType.Update || operationType == OperationType.InsertOrUpdate || operationType == OperationType.InsertOrUpdateOrDelete);
             
-            if (isIdentifiedByOtherColumns || tableInfo.NewEntitiesReference != null) // (UpsertOrderTest) fix for BulkInsertOrUpdate assigns wrong output IDs when PreserveInsertOrder = true and SetOutputIdentity = true
+            bool isSqlServer = context.Database.ProviderName?.EndsWith(SqlType.SqlServer.ToString(), StringComparison.InvariantCultureIgnoreCase) ?? false;
+            if (isSqlServer && primaryKeys.Count == 1 && PropertyColumnNamesDict.ContainsKey(primaryKeys.First()) && PrimaryKeysPropertyColumnNameDict.ContainsValue(IdentityColumnName!))
+            {
+                string sqlSourceIds = $"SELECT [SqlSourceId] AS [Value] FROM {FullTempOutputTableName} WHERE [{IdentityColumnName}] IS NOT NULL ORDER BY [{IdentityColumnName}]"; // same order as output
+                var sourceIds = context.Database.SqlQueryRaw<long?>(sqlSourceIds).ToList();
+                var identityProperty = FastPropertyDict[identifierPropertyName!];
+                var entitiesById = entities.GroupBy(a => Convert.ToInt64(IdentityColumnConverter?.ConvertToProvider(identityProperty.Get(a!)) ?? identityProperty.Get(a!)))
+                                           .ToDictionary(a => a.Key, a => new Queue<T>(a));
+                var matches = entitiesWithOutputIdentity.Zip(sourceIds, (output, sourceId) => (output, sourceId)).Where(a => a.sourceId != null && entitiesById.ContainsKey(a.sourceId.Value)) // deleted ones have no source
+                                                        .Select(a => (entity: entitiesById[a.sourceId!.Value].Dequeue(), a.output)).ToList();
+                entities = matches.Select(a => a.entity).ToList();
+                entitiesWithOutputIdentity = matches.Select(a => a.output).ToList();
+            }
+            else if (isIdentifiedByOtherColumns || tableInfo.NewEntitiesReference != null) // (UpsertOrderTest) fix for BulkInsertOrUpdate assigns wrong output IDs when PreserveInsertOrder = true and SetOutputIdentity = true
             {
                 Func<object, PrimaryKeysPropertyColumnNameValues> getKey = a => new(primaryKeys.Select(c => FastPropertyDict[c].Get(a)));
                 Func<object, PrimaryKeysPropertyColumnNameValues> getOutputKey = a => OutputIsIdentityOnly ? new(new[] { a }) : getKey(a);

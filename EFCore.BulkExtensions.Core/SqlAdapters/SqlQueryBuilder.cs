@@ -86,8 +86,10 @@ public abstract class SqlQueryBuilder
         }
 
         string statsColumn = (tableInfo.BulkConfig.CalculateStats && isOutputTable) ? $", [{tableInfo.SqlActionIUD}] = CAST('' AS char(1))" : "";
+        bool hasSourceId = isOutputTable && tableInfo.PrimaryKeysPropertyColumnNameDict.ContainsValue(tableInfo.IdentityColumnName!) && tableInfo.PropertyColumnNamesDict.ContainsValue(tableInfo.IdentityColumnName!);
+        string sourceIdColumn = hasSourceId ? ", [SqlSourceId] = CAST(NULL AS bigint)" : "";
 
-        var q = $"SELECT TOP 0 {GetCommaSeparatedColumns(columnsNames, "T")}" + timeStampColumn + temporalTableColumns + statsColumn + " " +
+        var q = $"SELECT TOP 0 {GetCommaSeparatedColumns(columnsNames, "T")}" + timeStampColumn + temporalTableColumns + statsColumn + sourceIdColumn + " " +
                 $"INTO {newTableName} FROM {existingTableName} AS T " +
                 $"LEFT JOIN {existingTableName} AS Source ON 1 = 0;"; // removes Identity constrain
         return q;
@@ -432,7 +434,8 @@ public abstract class SqlQueryBuilder
             {
                 commaSeparatedColumnsNames = GetCommaSeparatedColumns(outputColumnsNames, "INSERTED");
             }
-            q += $" OUTPUT {commaSeparatedColumnsNames}" + isUpdateStatsValue +
+            string sourceId = primaryKeys.Contains(tableInfo.IdentityColumnName!) ? $", S.[{tableInfo.IdentityColumnName}]" : string.Empty; // to know from which entity each output row is
+            q += $" OUTPUT {commaSeparatedColumnsNames}" + isUpdateStatsValue + sourceId +
                  $" INTO {tableInfo.FullTempOutputTableName}";
         }
         if(tableInfo.BulkConfig.UseOptionLoopJoin)
