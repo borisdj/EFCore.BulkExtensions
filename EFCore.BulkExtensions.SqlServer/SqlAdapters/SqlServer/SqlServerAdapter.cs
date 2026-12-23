@@ -40,7 +40,11 @@ public class SqlServerAdapter : ISqlOperationsAdapter
         bool isAsync, CancellationToken cancellationToken)
     {
         var dbContext = context.DbContext;
-        tableInfo.CheckToSetIdentityForPreserveOrder(tableInfo, entities);
+        bool isZeroIdNew = tableInfo.BulkConfig.OperationType is OperationType.Insert or OperationType.InsertOrUpdate or OperationType.InsertOrUpdateOrDelete && !tableInfo.BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity);
+        if (isZeroIdNew && tableInfo.InsertToTempTable)
+        {
+            tableInfo.CheckToSetIdentityForPreserveOrder(tableInfo, entities);
+        }
         if (isAsync)
         {
             await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -264,6 +268,7 @@ public class SqlServerAdapter : ISqlOperationsAdapter
         catch
         {
             operationFailed = true;
+            tableInfo.CheckToSetIdentityForPreserveOrder(tableInfo, entities, reset: true);
             throw;
         }
         finally

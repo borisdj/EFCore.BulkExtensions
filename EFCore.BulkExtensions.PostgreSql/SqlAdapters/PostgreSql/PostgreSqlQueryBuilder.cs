@@ -140,7 +140,7 @@ public class PostgreSqlQueryBuilder : SqlQueryBuilder
         {
             var columnsListInsert = columnsList;
             var textValueFirstPK = tableInfo.TextValueFirstPK;
-            if (textValueFirstPK != null && (textValueFirstPK == "0" || textValueFirstPK.ToString() == Guid.Empty.ToString() || textValueFirstPK.ToString() == ""))
+            if (!tableInfo.HasNewAndExistingEntities && textValueFirstPK != null && (textValueFirstPK == "0" || textValueFirstPK.ToString() == Guid.Empty.ToString() || textValueFirstPK.ToString() == ""))
             {
                 //  PKs can be all set or all empty in which case DB generates it, can not have it combined in one list when using InsetOrUpdate  
                 columnsListInsert = columnsList.Where(tableInfo.PropertyColumnNamesUpdateDict.ContainsValue).ToList();
@@ -159,8 +159,12 @@ public class PostgreSqlQueryBuilder : SqlQueryBuilder
             var subqueryText = subqueryLimit > 0 ? $"LIMIT {subqueryLimit} " : "";
             bool onUpdateDoNothing = columnsToUpdate.Count == 0 || string.IsNullOrWhiteSpace(equalsColumns);
 
+            var identity = $@"""{tableInfo.IdentityColumnName}""";
+            var generatedIdentity = $"COALESCE(NULLIF({identity}, 0), nextval(pg_get_serial_sequence('{tableInfo.FullTableName.Replace("'", "''")}', '{tableInfo.IdentityColumnName?.Replace("'", "''")}')))";
+            var selectColumns = tableInfo.HasNewAndExistingEntities && !tableInfo.BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity) ? commaSeparatedColumns.Replace(identity, generatedIdentity) : commaSeparatedColumns;
+
             q = $"INSERT INTO {tableInfo.FullTableName} ({commaSeparatedColumns}) " +
-                $"(SELECT {commaSeparatedColumns} FROM {tableInfo.FullTempTableName}) " + subqueryText +
+                $"(SELECT {selectColumns} FROM {tableInfo.FullTempTableName}) " + subqueryText +
                 $"ON CONFLICT ({updateByColumns}) " +
                 (onUpdateDoNothing
                  ? $"DO NOTHING"

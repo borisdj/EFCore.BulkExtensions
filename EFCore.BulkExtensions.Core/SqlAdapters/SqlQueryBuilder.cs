@@ -86,8 +86,9 @@ public abstract class SqlQueryBuilder
         }
 
         string statsColumn = (tableInfo.BulkConfig.CalculateStats && isOutputTable) ? $", [{tableInfo.SqlActionIUD}] = CAST('' AS char(1))" : "";
+        string sourceIdColumn = (isOutputTable && tableInfo.PrimaryKeysPropertyColumnNameDict.ContainsValue(tableInfo.IdentityColumnName!) && tableInfo.PropertyColumnNamesDict.ContainsValue(tableInfo.IdentityColumnName!)) ? ", [SqlSourceId] = CAST(NULL AS bigint)" : "";
 
-        var q = $"SELECT TOP 0 {GetCommaSeparatedColumns(columnsNames, "T")}" + timeStampColumn + temporalTableColumns + statsColumn + " " +
+        var q = $"SELECT TOP 0 {GetCommaSeparatedColumns(columnsNames, "T")}" + timeStampColumn + temporalTableColumns + statsColumn + sourceIdColumn + " " +
                 $"INTO {newTableName} FROM {existingTableName} AS T " +
                 $"LEFT JOIN {existingTableName} AS Source ON 1 = 0;"; // removes Identity constrain
         return q;
@@ -313,7 +314,7 @@ public abstract class SqlQueryBuilder
 
         if (tableInfo.DefaultValueProperties.Any()) // Properties with DefaultValue exclude OnInsert but keep OnUpdate
         {
-            var defaults = insertColumnsNames.Where(a => tableInfo.DefaultValueProperties.Contains(a)).ToList();
+            var defaults = insertColumnsNames.Where(a => a != tableInfo.IdentityColumnName && tableInfo.DefaultValueProperties.Contains(a)).ToList(); // Identity is here only with KeepIdentity
             //If the entities assign value to properties with default value, don't skip this property 
             if (entityPropertyWithDefaultValue != default)
                 defaults = defaults.Where(x => entityPropertyWithDefaultValue.Contains(x)).ToList();
@@ -339,6 +340,8 @@ public abstract class SqlQueryBuilder
                 $"USING {sourceTable} AS S " +
                 $"ON {GetANDSeparatedColumns(primaryKeys, "T", "S", tableInfo.UpdateByPropertiesAreNullable)}";
         q += (primaryKeys.Count == 0) ? "1=0" : string.Empty;
+        q += (operationType == OperationType.Insert && !keepIdentity && primaryKeys.Contains(tableInfo.IdentityColumnName!)) ? " AND 1=0" // new ones should not match Db rows having same Id
+           : (tableInfo.MinExistingId != null) ? $" AND S.[{tableInfo.IdentityColumnName}] >= {tableInfo.MinExistingId}" : string.Empty;
 
         if (operationType == OperationType.Insert || operationType == OperationType.InsertOrUpdate || operationType == OperationType.InsertOrUpdateOrDelete)
         {
@@ -432,7 +435,8 @@ public abstract class SqlQueryBuilder
             {
                 commaSeparatedColumnsNames = GetCommaSeparatedColumns(outputColumnsNames, "INSERTED");
             }
-            q += $" OUTPUT {commaSeparatedColumnsNames}" + isUpdateStatsValue +
+            string sourceId = primaryKeys.Contains(tableInfo.IdentityColumnName!) ? $", S.[{tableInfo.IdentityColumnName}]" : string.Empty; // to know from which entity each output row is
+            q += $" OUTPUT {commaSeparatedColumnsNames}" + isUpdateStatsValue + sourceId +
                  $" INTO {tableInfo.FullTempOutputTableName}";
         }
         if(tableInfo.BulkConfig.UseOptionLoopJoin)
@@ -441,6 +445,18 @@ public abstract class SqlQueryBuilder
         }
         
         q += ";";
+
+        bool isUpdateByOtherColumns = tableInfo.HasIdentity && !primaryKeys.Contains(tableInfo.IdentityColumnName!) &&
+                                      (operationType == OperationType.Update || operationType == OperationType.InsertOrUpdate || operationType == OperationType.InsertOrUpdateOrDelete);
+        if (tableInfo.BulkConfig.SetOutputIdentity && isUpdateByOtherColumns && tableInfo.BulkConfig.CustomSourceTableName == null)
+        {
+            // Merge omits unchanged rows from output so they are added after, with Keys as in entities since could differ by case
+            var unchangedColumns = string.Join(", ", outputColumnsNames.Select(a => primaryKeys.Contains(a) ? $"S.[{a}]" : $"T.[{a}]"));
+            q += $" INSERT INTO {tableInfo.FullTempOutputTableName} ({GetCommaSeparatedColumns(outputColumnsNames)}) SELECT {unchangedColumns} FROM {targetTable} AS T " +
+                 $"INNER JOIN {tableInfo.FullTempTableName} AS S ON {GetANDSeparatedColumns(primaryKeys, "T", "S", tableInfo.UpdateByPropertiesAreNullable)}" +
+                 (tableInfo.BulkConfig.DoNotUpdateIfTimeStampChanged && tableInfo.TimeStampColumnName != null ? $" AND S.[{tableInfo.TimeStampColumnName}] = T.[{tableInfo.TimeStampColumnName}]" : "") +
+                 $" WHERE NOT EXISTS (SELECT 1 FROM {tableInfo.FullTempOutputTableName} AS O WHERE {GetANDSeparatedColumns(primaryKeys, "O", "T", tableInfo.UpdateByPropertiesAreNullable)});";
+        }
 
         Dictionary<string, string> sourceDestinationMappings = tableInfo.BulkConfig.CustomSourceDestinationMappingColumns ?? new();
         if (tableInfo.BulkConfig.CustomSourceTableName != null

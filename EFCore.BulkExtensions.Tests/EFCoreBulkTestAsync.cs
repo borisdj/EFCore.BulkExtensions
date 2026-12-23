@@ -312,7 +312,7 @@ public class EFCoreBulkTestAsync
 
         var bulkConfigSoftDel = new BulkConfig();
         bulkConfigSoftDel.SetSynchronizeSoftDelete<Item>(a => new Item { Quantity = 0 }); // Instead of Deleting from DB it updates Quantity to 0 (usual usecase would be: IsDeleted to True)
-        await context.BulkInsertOrUpdateOrDeleteAsync(new List<Item> { entities[1] }, bulkConfigSoftDel);
+        await context.BulkInsertOrUpdateOrDeleteAsync(new List<Item> { entities[0] }, bulkConfigSoftDel);
 
         var list = await context.Items.Take(2).ToListAsync();
         Assert.True(list[0].Quantity != 0);
