@@ -161,7 +161,7 @@ public class PostgreSqlQueryBuilder : SqlQueryBuilder
 
             var identity = $@"""{tableInfo.IdentityColumnName}""";
             var generatedIdentity = $"COALESCE(NULLIF({identity}, 0), nextval(pg_get_serial_sequence('{tableInfo.FullTableName.Replace("'", "''")}', '{tableInfo.IdentityColumnName?.Replace("'", "''")}')))";
-            var selectColumns = tableInfo.HasNewAndExistingEntities ? commaSeparatedColumns.Replace(identity, generatedIdentity) : commaSeparatedColumns;
+            var selectColumns = tableInfo.HasNewAndExistingEntities && !tableInfo.BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity) ? commaSeparatedColumns.Replace(identity, generatedIdentity) : commaSeparatedColumns;
 
             q = $"INSERT INTO {tableInfo.FullTableName} ({commaSeparatedColumns}) " +
                 $"(SELECT {selectColumns} FROM {tableInfo.FullTempTableName}) " + subqueryText +

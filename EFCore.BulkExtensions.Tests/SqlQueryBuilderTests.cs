@@ -22,7 +22,7 @@ public class SqlQueryBuilderUnitTests
 
         string expected = "MERGE [dbo].[Item] WITH (HOLDLOCK) AS T " + 
                           "USING (SELECT TOP 0 * FROM [dbo].[ItemTemp1234] ORDER BY [ItemId]) AS S " +
-                          "ON T.[ItemId] = S.[ItemId] " +
+                          "ON T.[ItemId] = S.[ItemId] AND 1=0 " +
                           "WHEN NOT MATCHED BY TARGET " +
                           "THEN INSERT ([Name]) VALUES (S.[Name]);";
 

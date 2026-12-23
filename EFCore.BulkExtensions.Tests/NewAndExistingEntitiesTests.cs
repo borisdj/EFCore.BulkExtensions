@@ -1,5 +1,6 @@
 using EFCore.BulkExtensions.SqlAdapters;
 using Microsoft.EntityFrameworkCore;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -37,6 +38,8 @@ public class NewAndExistingEntitiesContext : TestContextBase
 
         modelBuilder.Entity<NewAndExistingParent>().Property(y => y.Name).HasMaxLength(50);
         modelBuilder.Entity<NewAndExistingParent>().HasIndex(y => y.Name).IsUnique();
+        modelBuilder.Entity<NewAndExistingParent>().Property(y => y.Description).HasMaxLength(50);
+        modelBuilder.Entity<NewAndExistingParent>().HasIndex(y => new { y.Name, y.Description });
     }
 }
 
@@ -178,15 +181,147 @@ public class NewAndExistingEntitiesTests
         await AssertSavedAsync(db, parents);
     }
 
-    [Fact]
-    public async Task BulkInsert_NotOrderedIds_SetsOutputIdentity()
+    [Theory]
+    [InlineData(SqlType.SqlServer)]
+    [InlineData(SqlType.PostgreSql)]
+    [InlineData(SqlType.MySql)]
+    public async Task BulkInsert_NotOrderedIds_SetsOutputIdentity(SqlType dbServer)
     {
-        using var db = await CreateDbContextAsync(SqlType.SqlServer);
-        var parents = new List<NewAndExistingParent> { new() { Id = 9, Name = "New 1" }, new() { Id = 3, Name = "New 2" } };
+        using var db = await CreateDbContextAsync(dbServer);
+        var parents = new List<NewAndExistingParent> { new() { Id = 9, Name = "New 4" }, new() { Name = "New 3" }, new() { Id = 3, Name = "New 2" }, new() { Name = "New 1" } };
 
         await db.BulkInsertAsync(parents, new BulkConfig { SetOutputIdentity = true });
 
         await AssertSavedAsync(db, parents);
+    }
+
+    [Theory]
+    [InlineData(SqlType.SqlServer)]
+    [InlineData(SqlType.PostgreSql)]
+    [InlineData(SqlType.MySql)]
+    public async Task BulkInsertOrUpdate_NamesNotInOrder_SetsOutputIdentity(SqlType dbServer)
+    {
+        using var db = await CreateDbContextAsync(dbServer);
+        var parents = new List<NewAndExistingParent> { new() { Name = "New 2" }, new() { Name = "New 3" }, new() { Name = "New 1" } };
+
+        await db.BulkInsertOrUpdateAsync(parents, new BulkConfig { SetOutputIdentity = true });
+
+        await AssertSavedAsync(db, parents);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task BulkInsert_ZeroIdInDb_InsertsAll(int numberOfNew)
+    {
+        using var db = await CreateDbContextAsync(SqlType.SqlServer);
+        await InsertParentWithZeroIdAsync(db);
+        var parents = new List<NewAndExistingParent> { new() { Id = 5, Name = "New 1" }, new() { Name = "New 2" } }.TakeLast(numberOfNew).ToList();
+
+        await db.BulkInsertAsync(parents, new BulkConfig { SetOutputIdentity = true });
+
+        await AssertParentsAsync(db, parents.Append(new() { Id = 0, Name = "Zero" }));
+    }
+
+    [Theory]
+    [InlineData(SqlType.SqlServer, OperationType.Insert)]
+    [InlineData(SqlType.SqlServer, OperationType.InsertOrUpdate)]
+    [InlineData(SqlType.SqlServer, OperationType.InsertOrUpdateOrDelete)]
+    [InlineData(SqlType.PostgreSql, OperationType.Insert)]
+    [InlineData(SqlType.PostgreSql, OperationType.InsertOrUpdate)]
+    [InlineData(SqlType.MySql, OperationType.Insert)]
+    [InlineData(SqlType.MySql, OperationType.InsertOrUpdate)]
+    public async Task NegativeIdInDb_IsNotMatchedWithNewEntities(SqlType dbServer, OperationType operationType)
+    {
+        using var db = await CreateDbContextAsync(dbServer);
+        var negative = new NewAndExistingParent { Id = -1, Name = "Negative" };
+        await db.BulkInsertAsync(new List<NewAndExistingParent> { negative }, new BulkConfig { SqlBulkCopyOptions = SqlBulkCopyOptions.KeepIdentity });
+        var parents = new List<NewAndExistingParent> { new() { Name = "New 1" }, new() { Name = "New 2" } };
+        var config = new BulkConfig { SetOutputIdentity = true };
+
+        if (operationType == OperationType.Insert)
+        {
+            await db.BulkInsertAsync(parents, config);
+            await AssertParentsAsync(db, parents.Append(negative));
+            return;
+        }
+
+        await db.BulkInsertOrUpdateAsync(parents, config);
+        await AssertParentsAsync(db, parents.Append(negative));
+
+        negative.Name = "Changed";
+        parents.AddRange(new[] { negative, new() { Name = "New 3" }, new() { Name = "New 4" } });
+        await (operationType == OperationType.InsertOrUpdate ? db.BulkInsertOrUpdateAsync(parents, config) : db.BulkInsertOrUpdateOrDeleteAsync(parents, config));
+        Assert.Equal(-1, negative.Id);
+        await AssertParentsAsync(db, parents);
+    }
+
+    [Theory]
+    [InlineData(SqlType.SqlServer)]
+    [InlineData(SqlType.PostgreSql)]
+    [InlineData(SqlType.MySql)]
+    public async Task BulkInsert_WithoutOutput_HasNoNegativeId(SqlType dbServer)
+    {
+        using var db = await CreateDbContextAsync(dbServer);
+        var parents = new List<NewAndExistingParent> { new() { Name = "New 1" }, new() { Id = 9, Name = "New 2" } };
+
+        await db.BulkInsertAsync(parents);
+
+        Assert.Equal(new[] { 0, 9 }, parents.Select(y => y.Id));
+        Assert.Equal(2, await db.Parents.CountAsync(y => y.Id > 0));
+    }
+
+    [Fact]
+    public async Task BulkInsertOrUpdate_Fails_HasNoNegativeId()
+    {
+        using var db = await CreateDbContextAsync(SqlType.SqlServer);
+        var parents = new List<NewAndExistingParent> { new() { Name = "Same" }, new() { Name = "Same" } };
+
+        await Assert.ThrowsAnyAsync<Exception>(() => db.BulkInsertOrUpdateAsync(parents, new BulkConfig { SetOutputIdentity = true }));
+
+        Assert.All(parents, y => Assert.Equal(0, y.Id));
+    }
+
+    [Theory]
+    [InlineData(SqlType.SqlServer, OperationType.Insert, false)]
+    [InlineData(SqlType.SqlServer, OperationType.Insert, true)]
+    [InlineData(SqlType.SqlServer, OperationType.InsertOrUpdate, false)]
+    [InlineData(SqlType.SqlServer, OperationType.InsertOrUpdate, true)]
+    [InlineData(SqlType.PostgreSql, OperationType.Insert, false)]
+    [InlineData(SqlType.PostgreSql, OperationType.Insert, true)]
+    [InlineData(SqlType.PostgreSql, OperationType.InsertOrUpdate, false)]
+    [InlineData(SqlType.PostgreSql, OperationType.InsertOrUpdate, true)]
+    public async Task KeepIdentity_ZeroId_IsKept(SqlType dbServer, OperationType operationType, bool setOutputIdentity)
+    {
+        using var db = await CreateDbContextAsync(dbServer);
+        var config = new BulkConfig { SetOutputIdentity = setOutputIdentity, SqlBulkCopyOptions = SqlBulkCopyOptions.KeepIdentity };
+        var parents = new List<NewAndExistingParent> { new() { Id = 0, Name = "Zero" }, new() { Id = 1, Name = "One" } };
+        await db.BulkInsertAsync(parents, config);
+
+        if (operationType == OperationType.InsertOrUpdate)
+        {
+            parents.ForEach(y => y.Description = "New description");
+            parents.Add(new() { Id = 9, Name = "New 1" });
+            await db.BulkInsertOrUpdateAsync(parents, config);
+        }
+
+        Assert.Equal(new[] { 0, 1, 9 }.Take(parents.Count), parents.Select(y => y.Id));
+        await AssertParentsAsync(db, parents);
+    }
+
+    [Fact]
+    public async Task BulkUpdate_ZeroId_UpdatesIt()
+    {
+        using var db = await CreateDbContextAsync(SqlType.SqlServer);
+        await InsertParentWithZeroIdAsync(db);
+        db.Add(new NewAndExistingParent { Name = "One" });
+        await db.SaveChangesAsync();
+        var parents = await db.Parents.AsNoTracking().ToListAsync();
+        parents.ForEach(y => y.Description = "New description");
+
+        await db.BulkUpdateAsync(parents);
+
+        await AssertParentsAsync(db, parents);
     }
 
     [Theory]
@@ -195,7 +330,7 @@ public class NewAndExistingEntitiesTests
     public async Task BulkUpdateOrUpsert_SingleEntityWithZeroId_UpdatesIt(OperationType operationType)
     {
         using var db = await CreateDbContextAsync(SqlType.SqlServer);
-        await db.Database.ExecuteSqlRawAsync("SET IDENTITY_INSERT Parents ON; INSERT INTO Parents (Id, Name) VALUES (0, 'Zero'); SET IDENTITY_INSERT Parents OFF;");
+        await InsertParentWithZeroIdAsync(db);
         var parents = new List<NewAndExistingParent> { new() { Id = 0, Name = "Changed" } };
 
         await (operationType == OperationType.Update ? db.BulkUpdateAsync(parents) : db.BulkInsertOrUpdateAsync(parents));
@@ -224,10 +359,20 @@ public class NewAndExistingEntitiesTests
         Assert.All(savedParents, y => Assert.Equal($"Child of {y.Name}", Assert.Single(y.Children).Name));
     }
 
+    private static Task InsertParentWithZeroIdAsync(NewAndExistingEntitiesContext db)
+    {
+        return db.Database.ExecuteSqlRawAsync("SET IDENTITY_INSERT Parents ON; INSERT INTO Parents (Id, Name) VALUES (0, 'Zero'); SET IDENTITY_INSERT Parents OFF;");
+    }
+
     private static async Task AssertSavedAsync(NewAndExistingEntitiesContext db, List<NewAndExistingParent> parents)
     {
+        Assert.All(parents, y => Assert.True(y.Id > 0));
+        await AssertParentsAsync(db, parents);
+    }
+
+    private static async Task AssertParentsAsync(NewAndExistingEntitiesContext db, IEnumerable<NewAndExistingParent> parents)
+    {
         var savedParents = await db.Parents.AsNoTracking().OrderBy(y => y.Id).ToListAsync();
-        Assert.All(savedParents, y => Assert.True(y.Id > 0));
         Assert.Equal(parents.OrderBy(y => y.Id).Select(y => (y.Id, y.Name, y.Description)), savedParents.Select(y => (y.Id, y.Name, y.Description)));
     }
 

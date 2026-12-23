@@ -105,11 +105,12 @@ public class MySqlQueryBuilder : SqlQueryBuilder
             bool keepIdentity = tableInfo.BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity);
             var columnsToUpdate = columnsListEquals.Where(c => tableInfo.PropertyColumnNamesDict.ContainsValue(c) && (keepIdentity || c != tableInfo.IdentityColumnName)).ToList();
             var identity = $"`{tableInfo.IdentityColumnName}`";
-            var selectColumns = keepIdentity ? commaSeparatedColumns : commaSeparatedColumns.Replace(identity, $"IF({identity} > 0, {identity}, NULL)"); // new ones have temporary negative values
+            var selectColumns = keepIdentity ? commaSeparatedColumns : commaSeparatedColumns.Replace(identity, $"IF({identity} >= {tableInfo.MinExistingId ?? 1}, {identity}, NULL)"); // new ones have temporary negative values
             var equalsColumns = SqlQueryBuilder.GetCommaSeparatedColumns(columnsToUpdate, equalsTable: "EXCLUDED").Replace("[", "`").Replace("]", "`");
 
             q = $"INSERT INTO {tableInfo.FullTableName} ({commaSeparatedColumns}) " +
                 $"SELECT {selectColumns} FROM {tableInfo.FullTempTableName} AS EXCLUDED ";
+            q += (tableInfo.BulkConfig.PreserveInsertOrder && tableInfo.HasIdentity && tableInfo.BulkConfig.CustomSourceTableName == null) ? $"ORDER BY EXCLUDED.{identity} " : string.Empty; // otherwise read order could be from other index
 
             if (columnsToUpdate.Count == 0)
             {

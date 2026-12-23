@@ -1,5 +1,6 @@
 using EFCore.BulkExtensions.SqlAdapters;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking.Internal;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -81,11 +82,11 @@ public class TableInfo
 
     public string? TextValueFirstPK { get; set; }
 
+    public long? MinExistingId { get; set; } // Lower ones are temporary Ids of new entities
+
     public bool HasNewAndExistingEntities { get; set; } // Used by PostgreSql, which has no temporary Ids, to generate only the missing ones
 
     public string SqlActionIUD => "SqlActionIUD";
-
-    protected List<object>? NewEntitiesReference { get; set; } // When need to set Output, new entities are found by order since Merge inserts them in the same order as in list
 
     protected bool OutputIsIdentityOnly => BulkConfig.SetOutputIdentity && BulkConfig.SetOutputNonIdentityColumns == false &&
                                            IdentityColumnName != null && PrimaryKeysPropertyColumnNameDict.ContainsValue(IdentityColumnName);
@@ -725,7 +726,7 @@ public class TableInfo
                 else
                     TextValueFirstPK = pkProperty.Get(instance ?? "")?.ToString();
 
-                HasNewAndExistingEntities = BulkConfig.OperationType == OperationType.InsertOrUpdate && PrimaryKeysPropertyColumnNameDict[pkName] == IdentityColumnName && !BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity) &&
+                HasNewAndExistingEntities = (BulkConfig.OperationType == OperationType.InsertOrUpdate || BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity)) && PrimaryKeysPropertyColumnNameDict[pkName] == IdentityColumnName &&
                                             entities.Select(a => pkProperty?.Get(a!)?.ToString() == "0").Distinct().Count() > 1;
             }
         }
@@ -1036,15 +1037,15 @@ public class TableInfo
     {
         string identityPropertyName = PropertyColumnNamesDict.SingleOrDefault(a => a.Value == IdentityColumnName).Key;
 
-        bool doSetIdentityColumnsForInsertOrder = BulkConfig.PreserveInsertOrder &&
+        bool doSetIdentityColumnsForInsertOrder = reset ? tableInfo.MinExistingId != null : BulkConfig.PreserveInsertOrder &&
                                                   (entities.Count() > 1 || includeSingle) &&
-                                                  PrimaryKeysPropertyColumnNameDict.Count == 1 &&
-                                                  PrimaryKeysPropertyColumnNameDict.Select(a => a.Value).First() == IdentityColumnName;
+                                                  PrimaryKeysPropertyColumnNameDict?.Count == 1 &&
+                                                  PrimaryKeysPropertyColumnNameDict?.Select(a => a.Value).First() == IdentityColumnName;
 
         var operationType = tableInfo.BulkConfig.OperationType;
-        if (doSetIdentityColumnsForInsertOrder)
+        if (doSetIdentityColumnsForInsertOrder == true && !reset)
         {
-            if (operationType == OperationType.Insert) // Insert should either have all zeros for automatic order, or they can be manually set
+            if (operationType == OperationType.Insert && (!tableInfo.CreateOutputTable || BulkConfig.SqlBulkCopyOptions.HasFlag(SqlBulkCopyOptions.KeepIdentity))) // Insert should either have all zeros for automatic order, or they can be manually set
             {
                 var propertyValue = FastPropertyDict[identityPropertyName].Get(entities.ElementAt(0)!);
                 var identityValue = Convert.ToInt64(IdentityColumnConverter != null ? IdentityColumnConverter.ConvertToProvider(propertyValue) : propertyValue);
@@ -1058,11 +1059,8 @@ public class TableInfo
 
         if (doSetIdentityColumnsForInsertOrder)
         {
-            bool setReference = !reset && BulkConfig.SetOutputIdentity &&
-                                (operationType == OperationType.Update || operationType == OperationType.InsertOrUpdate || operationType == OperationType.InsertOrUpdateOrDelete);
-            var entitiesNew = new List<object>();
-            long i = -entities.Count();
-
+            tableInfo.MinExistingId ??= Math.Min(0, entities.Min(a => GetIdentityValue(a!, identityPropertyName)));
+            long i = tableInfo.MinExistingId.Value - entities.Count();
             foreach (var entity in entities)
             {
                 var identityFastProperty = FastPropertyDict[identityPropertyName];
@@ -1070,7 +1068,7 @@ public class TableInfo
                 long identityValue = Convert.ToInt64(IdentityColumnConverter != null ? IdentityColumnConverter.ConvertToProvider(propertyValue) : propertyValue);
 
                 if (identityValue == 0 ||         // set only zero(0) values
-                    (identityValue < 0 && reset)) // set only negative(-N) values if reset
+                    (identityValue < tableInfo.MinExistingId && reset)) // set only temporary values if reset
                 {
                     long value = reset ? 0 : i;
                     object idValue;
@@ -1093,17 +1091,11 @@ public class TableInfo
                     identityFastProperty.Set(entity!, IdentityColumnConverter != null ? IdentityColumnConverter.ConvertFromProvider(idValue) : idValue);
                     i++;
                 }
-                if (setReference && identityValue == 0)
-                {
-                    entitiesNew.Add(entity!);
-                }
-            }
-            if (setReference)
-            {
-                tableInfo.NewEntitiesReference = entitiesNew;
             }
         }
     }
+
+    private long GetIdentityValue(object entity, string propertyName) => Convert.ToInt64(IdentityColumnConverter?.ConvertToProvider(FastPropertyDict[propertyName].Get(entity)) ?? FastPropertyDict[propertyName].Get(entity));
 
     /// <summary>
     /// Loads the ouput entities
@@ -1190,36 +1182,31 @@ public class TableInfo
 
             var operationType = tableInfo.BulkConfig.OperationType;
             var primaryKeys = tableInfo.PrimaryKeysPropertyColumnNameDict.Keys;
-            bool isIdentifiedByOtherColumns = identifierPropertyName != null && !(primaryKeys.Count == 1 && primaryKeys.First() == identifierPropertyName) &&
-                                              (operationType == OperationType.Update || operationType == OperationType.InsertOrUpdate || operationType == OperationType.InsertOrUpdateOrDelete);
-            
+            bool isIdentifiedByOtherColumns = operationType != OperationType.Insert && identifierPropertyName != null && !(primaryKeys.Count == 1 && primaryKeys.First() == identifierPropertyName);
             bool isSqlServer = context.Database.ProviderName?.EndsWith(SqlType.SqlServer.ToString(), StringComparison.InvariantCultureIgnoreCase) ?? false;
+            bool isMySql = context.Database.ProviderName?.EndsWith(SqlType.MySql.ToString(), StringComparison.InvariantCultureIgnoreCase) ?? false;
+            Func<T, long> getId = a => GetIdentityValue(a!, identifierPropertyName!);
             if (isSqlServer && primaryKeys.Count == 1 && PropertyColumnNamesDict.ContainsKey(primaryKeys.First()) && PrimaryKeysPropertyColumnNameDict.ContainsValue(IdentityColumnName!))
             {
                 string sqlSourceIds = $"SELECT [SqlSourceId] AS [Value] FROM {FullTempOutputTableName} WHERE [{IdentityColumnName}] IS NOT NULL ORDER BY [{IdentityColumnName}]"; // same order as output
                 var sourceIds = context.Database.SqlQueryRaw<long?>(sqlSourceIds).ToList();
-                var identityProperty = FastPropertyDict[identifierPropertyName!];
-                var entitiesById = entities.GroupBy(a => Convert.ToInt64(IdentityColumnConverter?.ConvertToProvider(identityProperty.Get(a!)) ?? identityProperty.Get(a!)))
-                                           .ToDictionary(a => a.Key, a => new Queue<T>(a));
+                var entitiesById = entities.GroupBy(getId).ToDictionary(a => a.Key, a => new Queue<T>(a));
                 var matches = entitiesWithOutputIdentity.Zip(sourceIds, (output, sourceId) => (output, sourceId)).Where(a => a.sourceId != null && entitiesById.ContainsKey(a.sourceId.Value)) // deleted ones have no source
                                                         .Select(a => (entity: entitiesById[a.sourceId!.Value].Dequeue(), a.output)).ToList();
                 entities = matches.Select(a => a.entity).ToList();
                 entitiesWithOutputIdentity = matches.Select(a => a.output).ToList();
             }
-            else if (isIdentifiedByOtherColumns || tableInfo.NewEntitiesReference != null) // (UpsertOrderTest) fix for BulkInsertOrUpdate assigns wrong output IDs when PreserveInsertOrder = true and SetOutputIdentity = true
+            else if (isIdentifiedByOtherColumns || (tableInfo.MinExistingId != null && operationType != OperationType.Insert)) // (UpsertOrderTest) fix for BulkInsertOrUpdate assigns wrong output IDs when PreserveInsertOrder = true and SetOutputIdentity = true
             {
                 Func<object, PrimaryKeysPropertyColumnNameValues> getKey = a => new(primaryKeys.Select(c => FastPropertyDict[c].Get(a)));
                 Func<object, PrimaryKeysPropertyColumnNameValues> getOutputKey = a => OutputIsIdentityOnly ? new(new[] { a }) : getKey(a);
                 var entitiesByKey = entities.Cast<object>().ToLookup(getKey);
                 var matches = entitiesWithOutputIdentity.SelectMany(output => entitiesByKey[getOutputKey(output)].Select(entity => (entity, output)));
-
-                var newEntities = tableInfo.NewEntitiesReference ?? new();
+                var newEntities = entities.Where(a => tableInfo.MinExistingId != null && getId(a) < tableInfo.MinExistingId).Cast<object>().ToList(); // inserted in the same order as in list
                 var otherOutput = entitiesWithOutputIdentity.Where(a => !entitiesByKey.Contains(getOutputKey(a))).ToList();
-                
                 if (otherOutput.Count >= newEntities.Count) // otherwise unknown which ones are omitted
                 {
-                    int numberOfDeleted = operationType == OperationType.InsertOrUpdateOrDelete ? otherOutput.Count - newEntities.Count : 0;
-                    matches = matches.Concat(newEntities.Zip(otherOutput.Skip(numberOfDeleted)));
+                    matches = matches.Concat(newEntities.Zip(otherOutput));
                 }
                 matches = matches.ToList();
                 entities = matches.Select(a => (T)a.entity).ToList();
@@ -1228,6 +1215,10 @@ public class TableInfo
             else if (countDiff > 0)
             {
                 return;
+            }
+            else if (isMySql && operationType == OperationType.Insert && IdentityColumnName != null) // inserted in order of Id
+            {
+                entities = entities.OrderBy(getId).ToList();
             }
 
             var numberOfOutputEntities = Math.Min(entities.Count(), entitiesWithOutputIdentity.Count());

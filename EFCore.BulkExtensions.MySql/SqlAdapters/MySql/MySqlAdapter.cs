@@ -39,8 +39,10 @@ public class MySqlAdapter : ISqlOperationsAdapter
         bool isAsync, CancellationToken cancellationToken)
     {
         var dbContext = context.DbContext;
-        bool isMerge = tableInfo.BulkConfig.OperationType != OperationType.Insert; // AutoIncrement of temp table would replace zero(0) Id
-        tableInfo.CheckToSetIdentityForPreserveOrder(tableInfo, entities, includeSingle: isMerge);
+        if (tableInfo.InsertToTempTable)
+        {
+            tableInfo.CheckToSetIdentityForPreserveOrder(tableInfo, entities, includeSingle: tableInfo.BulkConfig.OperationType != OperationType.Insert); // AutoIncrement of temp table would replace zero(0) Id
+        }
         if (isAsync)
         {
             await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -88,7 +90,7 @@ public class MySqlAdapter : ISqlOperationsAdapter
         }
         if (!tableInfo.CreateOutputTable)
         {
-            tableInfo.CheckToSetIdentityForPreserveOrder(tableInfo, entities, reset: true, includeSingle: isMerge);
+            tableInfo.CheckToSetIdentityForPreserveOrder(tableInfo, entities, reset: true);
         }
     }
     /// <inheritdoc/>
@@ -242,6 +244,7 @@ public class MySqlAdapter : ISqlOperationsAdapter
         catch
         {
             operationFailed = true;
+            tableInfo.CheckToSetIdentityForPreserveOrder(tableInfo, entities, reset: true);
             throw;
         }
         finally
