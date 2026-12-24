@@ -432,8 +432,10 @@ public abstract class SqlQueryBuilder
             {
                 commaSeparatedColumnsNames = GetCommaSeparatedColumns(outputColumnsNames, "INSERTED");
             }
+            string isUpdateStatsColumn = tableInfo.BulkConfig.CalculateStats ? $", [{tableInfo.SqlActionIUD}]" : string.Empty;
+            // INTO needs the columns names since in Output table TimeStamp and Temporal columns are last, while here Owned and Json ones can be after them
             q += $" OUTPUT {commaSeparatedColumnsNames}" + isUpdateStatsValue +
-                 $" INTO {tableInfo.FullTempOutputTableName}";
+                 $" INTO {tableInfo.FullTempOutputTableName} ({GetCommaSeparatedColumns(outputColumnsNames)}{isUpdateStatsColumn})";
         }
         if(tableInfo.BulkConfig.UseOptionLoopJoin)
         {
