@@ -215,6 +215,51 @@ public class SqlQueryBuilderUnitTests
         Assert.Equal(result, expected);
     }
 
+    [Fact]
+    public void MergeTableOutputWithTimeStampAndOwnedTypeTest()
+    {
+        TableInfo tableInfo = GetTestTableInfo();
+        tableInfo.IdentityColumnName = "ItemId";
+        tableInfo.BulkConfig.SetOutputIdentity = true;
+        tableInfo.TimeStampColumnName = "RowVersion";
+        tableInfo.OutputPropertyColumnNamesDict = new Dictionary<string, string> // Owned type columns are added after TimeStamp
+        {
+            { "ItemId", "ItemId" }, { "Name", "Name" }, { "RowVersion", "RowVersion" }, { "Address.Street", "Address_Street" }
+        };
+
+        string createOutputTable = new SqlServerQueryBuilder().CreateTableCopy(tableInfo.FullTableName, tableInfo.FullTempOutputTableName, tableInfo, true);
+        string merge = SqlQueryBuilder.MergeTable<Item>(context, tableInfo, OperationType.Insert).sql;
+
+        Assert.StartsWith("SELECT TOP 0 T.[ItemId], T.[Name], T.[Address_Street], [RowVersion] = CAST('' AS varbinary(8)) " +
+                          "INTO [dbo].[ItemTemp1234Output] ", createOutputTable);
+        Assert.EndsWith(" OUTPUT INSERTED.[ItemId], INSERTED.[Name], INSERTED.[RowVersion], INSERTED.[Address_Street] " +
+                        "INTO [dbo].[ItemTemp1234Output] ([ItemId], [Name], [RowVersion], [Address_Street]);", merge);
+    }
+
+    [Fact]
+    public void MergeTableOutputWithTemporalAndOwnedTypeAndStatsTest()
+    {
+        TableInfo tableInfo = GetTestTableInfo();
+        tableInfo.IdentityColumnName = "ItemId";
+        tableInfo.BulkConfig.SetOutputIdentity = true;
+        tableInfo.BulkConfig.CalculateStats = true;
+        tableInfo.HasTemporalColumns = true;
+        tableInfo.OutputPropertyColumnNamesDict = new Dictionary<string, string> // Owned type columns are added after Temporal ones
+        {
+            { "ItemId", "ItemId" }, { "PeriodEnd", "PeriodEnd" }, { "PeriodStart", "PeriodStart" }, { "Address.Street", "Address_Street" }
+        };
+
+        string createOutputTable = new SqlServerQueryBuilder().CreateTableCopy(tableInfo.FullTableName, tableInfo.FullTempOutputTableName, tableInfo, true);
+        string merge = SqlQueryBuilder.MergeTable<Item>(context, tableInfo, OperationType.InsertOrUpdateOrDelete).sql;
+
+        Assert.StartsWith($"SELECT TOP 0 T.[ItemId], T.[Address_Street], T.[PeriodEnd], T.[PeriodStart], [{tableInfo.SqlActionIUD}] = CAST('' AS char(1)) " +
+                          "INTO [dbo].[ItemTemp1234Output] ", createOutputTable);
+        Assert.EndsWith(" OUTPUT COALESCE(INSERTED.[ItemId], DELETED.[ItemId]), COALESCE(INSERTED.[PeriodEnd], DELETED.[PeriodEnd]), " +
+                        "COALESCE(INSERTED.[PeriodStart], DELETED.[PeriodStart]), COALESCE(INSERTED.[Address_Street], DELETED.[Address_Street])," +
+                        "SUBSTRING($action, 1, 1) " +
+                        $"INTO [dbo].[ItemTemp1234Output] ([ItemId], [PeriodEnd], [PeriodStart], [Address_Street], [{tableInfo.SqlActionIUD}]);", merge);
+    }
+
     private TableInfo GetTestTableInfo(Func<string, string, string>? onConflictUpdateWhereSql = null)
     {
         var tableInfo = new TableInfo()
